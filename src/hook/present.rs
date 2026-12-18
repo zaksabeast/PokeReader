@@ -4,7 +4,7 @@ use crate::ctr::hid::{self, Button};
 use crate::ctr::{draw_to_screen, flush_current_process_data_cache, sleep_thread};
 
 const SCREEN_WIDTH: u32 = framebuffer::WIDTH as u32;
-const SCREEN_HEIGHT: u32 = framebuffer::HEIGHT as u32;
+const BOTTOM_SCREEN_WIDTH: u32 = 320;
 
 static mut IS_PAUSED: bool = false;
 
@@ -57,10 +57,15 @@ pub extern "C" fn run_hook(
         draw_to_screen(screen_id, fb_a, stride, format);
     }
 
-    let _ = flush_current_process_data_cache(fb_a as u32, SCREEN_WIDTH * SCREEN_HEIGHT);
+    // Framebuffers are stored by column, so each column is `stride` bytes.
+    let width = match is_top_screen {
+        true => SCREEN_WIDTH,
+        false => BOTTOM_SCREEN_WIDTH,
+    };
+    let _ = flush_current_process_data_cache(fb_a as u32, stride * width);
     // Thanks to https://github.com/44670/NTR/blob/c764c0f68c08f3518a9f284f5fda1bf3b2636123/source/plg.c#L868-L870
     if is_top_screen && fb_a != fb_b && !fb_b.is_null() {
-        let _ = flush_current_process_data_cache(fb_b as u32, SCREEN_WIDTH * SCREEN_HEIGHT);
+        let _ = flush_current_process_data_cache(fb_b as u32, stride * SCREEN_WIDTH);
     }
 
     handle_freeze(is_top_screen);

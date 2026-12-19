@@ -85,6 +85,10 @@ unsafe fn get_state() -> &'static mut PersistedState {
     Lazy::force_mut(&mut STATE)
 }
 
+pub fn is_overlay_shown() -> bool {
+    unsafe { get_state() }.show_view.is_shown()
+}
+
 fn run_frame(reader: Gen7Reader) {
     ctr::set_print_max_len(22);
 

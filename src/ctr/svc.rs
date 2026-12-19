@@ -26,6 +26,7 @@ mod sys {
         pub fn svcGetProcessId(out: *mut u32, handle: u32) -> i32;
         pub fn svcSleepThread(nanos: i64);
         pub fn svcFlushProcessDataCache(process: u32, addr: u32, size: u32) -> i32;
+        pub fn svcInvalidateProcessDataCache(process: u32, addr: u32, size: u32) -> i32;
         pub fn svcMapMemoryBlock(memblock: u32, addr: u32, my_perm: u32, other_perm: u32) -> i32;
         pub fn svcQueryMemory(mem: *mut MemInfo, page: *mut PageInfo, addr: u32) -> i32;
         pub fn svcGetSystemInfo(out: *mut i64, info_type: u32, param: i32) -> i32;
@@ -48,6 +49,9 @@ mod sys {
     }
     pub unsafe fn svcSleepThread(_nanos: i64) {}
     pub unsafe fn svcFlushProcessDataCache(_process: u32, _addr: u32, _size: u32) -> i32 {
+        0
+    }
+    pub unsafe fn svcInvalidateProcessDataCache(_process: u32, _addr: u32, _size: u32) -> i32 {
         0
     }
     pub unsafe fn svcMapMemoryBlock(_memblock: u32, _addr: u32, _my_perm: u32, _other_perm: u32) -> i32 {
@@ -81,6 +85,11 @@ pub fn sleep_thread(nanos: i64) {
 
 pub fn flush_current_process_data_cache(addr: u32, size: u32) -> CtrResult<()> {
     let res = unsafe { sys::svcFlushProcessDataCache(Handle::CURRENT_PROCESS.0, addr, size) };
+    parse_res(res)
+}
+
+pub fn invalidate_current_process_data_cache(addr: u32, size: u32) -> CtrResult<()> {
+    let res = unsafe { sys::svcInvalidateProcessDataCache(Handle::CURRENT_PROCESS.0, addr, size) };
     parse_res(res)
 }
 

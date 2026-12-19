@@ -21,4 +21,8 @@ impl ShowView {
 
         self.show_view
     }
+
+    pub fn is_shown(&self) -> bool {
+        self.show_view
+    }
 }

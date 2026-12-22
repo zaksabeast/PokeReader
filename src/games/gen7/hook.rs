@@ -1,6 +1,11 @@
+use super::frame::is_overlay_shown;
+use super::game_lib;
 use super::reader::{SM_SOS_SFMT_ADDR, USUM_SOS_SFMT_ADDR};
 use crate::{time, utils};
 use chrono::NaiveDateTime;
+
+const BOTH_SCREENS: u32 = 0x402;
+
 static mut MAIN_RNG_SEED_TICKS: u32 = 0;
 static mut MAIN_RNG_TIME_OFFSET_MS: u64 = 0;
 static mut GAME_START_DATE_TIME: NaiveDateTime = NaiveDateTime::MIN;
@@ -58,11 +63,30 @@ fn init_main_rng_hook(_regs: &[u32], stack_pointer: *mut u32) {
     }
 }
 
+// The game skips waiting for VBlank while loading, so it would render into the displayed framebuffer.
+fn should_wait_vblank(regs: &[u32]) -> bool {
+    let is_vsync_skipped = regs[9] != 0;
+    is_vsync_skipped && is_overlay_shown()
+}
+
+fn usum_present_frame_hook(regs: &[u32], _stack_pointer: *mut u32) {
+    if should_wait_vblank(regs) {
+        game_lib::usum_wait_vblank(BOTH_SCREENS);
+    }
+}
+
+fn sm_present_frame_hook(regs: &[u32], _stack_pointer: *mut u32) {
+    if should_wait_vblank(regs) {
+        game_lib::sm_wait_vblank(BOTH_SCREENS);
+    }
+}
+
 pub fn init_um() {
     utils::hook_game_branch! {
         game_name = um,
         init_usum_sfmt_hook = 0x361e60,
         init_main_rng_hook = 0x3fcbc0,
+        usum_present_frame_hook = 0x402ea0,
     }
 }
 
@@ -71,6 +95,7 @@ pub fn init_us() {
         game_name = us,
         init_usum_sfmt_hook = 0x361e60,
         init_main_rng_hook = 0x3fcbbc,
+        usum_present_frame_hook = 0x402e9c,
     }
 }
 
@@ -79,5 +104,6 @@ pub fn init_sm() {
         game_name = sm,
         init_sm_sfmt_hook = 0x359784,
         init_main_rng_hook = 0x3eab60,
+        sm_present_frame_hook = 0x3f0b28,
     }
 }

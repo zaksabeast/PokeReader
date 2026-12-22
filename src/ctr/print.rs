@@ -99,6 +99,9 @@ pub fn draw_to_screen(_screen_id: u32, framebuffer: *mut u8, stride: u32, format
 
     let background_width = state.print_max_len * 8 + BACKGROUND_PADDING * 2;
 
+    // The GPU wrote these pixels, so drop any stale cached copies before reading them.
+    fb.invalidate(state.print_y, state.print_x, background_height, background_width);
+
     fb.darken(
         state.print_y,
         state.print_x,

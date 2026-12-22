@@ -1,5 +1,6 @@
 // Inspired by https://github.com/44670/ntr_overlay_samples/blob/master/fps/source/ov.h
 
+use super::invalidate_current_process_data_cache;
 use num_enum::FromPrimitive;
 
 pub const WIDTH: usize = 400;
@@ -181,6 +182,29 @@ impl Framebuffer {
                     ptr = ptr.sub(1);
                 }
             }
+        }
+    }
+
+    // Columns are stored with rows descending, so a rect starts at its first column's last row.
+    #[inline(always)]
+    fn span(&self, row: usize, column: usize, height: usize, width: usize) -> Option<(usize, usize)> {
+        if row >= HEIGHT || column >= WIDTH || height == 0 || width == 0 {
+            return None;
+        }
+
+        let end_row = row.saturating_add(height).min(HEIGHT);
+        let end_column = column.saturating_add(width).min(WIDTH);
+
+        let start = self.ptr(end_row - 1, column) as usize - self.addr as usize;
+        let end = self.ptr(row, end_column - 1) as usize - self.addr as usize + self.bpp;
+
+        Some((start, end - start))
+    }
+
+    #[inline]
+    pub fn invalidate(&self, row: usize, column: usize, height: usize, width: usize) {
+        if let Some((offset, len)) = self.span(row, column, height, width) {
+            let _ = invalidate_current_process_data_cache(self.addr as u32 + offset as u32, len as u32);
         }
     }
 
@@ -413,3 +437,32 @@ static FONT: [u8; 95 * 8] = [
     0x0e, 0x18, 0x18, 0x70, 0x18, 0x18, 0x0e, 0x00, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x70,
     0x18, 0x18, 0x0e, 0x18, 0x18, 0x70, 0x00, 0x76, 0xdc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    mod span {
+        use super::*;
+
+        #[test]
+        fn should_cover_rect() {
+            let stride = HEIGHT * BPP_BGR888;
+            for (row, column, height, width) in [
+                (10, 8, 40, 192),
+                (0, 0, HEIGHT, 320),
+                (239, 319, 1, 1),
+                (200, 5, 100, 3),
+            ] {
+                // Row 0 of the last column is one pixel past the column.
+                let mut data = alloc::vec![0u8; stride * WIDTH + BPP_BGR888];
+                let mut fb = unsafe { Framebuffer::new(data.as_mut_ptr(), stride, PixelFormat::Bgr888) };
+                fb.rect(row, column, height, width, Color::rgb(255, 255, 255));
+
+                let (start, len) = fb.span(row, column, height, width).unwrap();
+                assert_eq!(data.iter().position(|&byte| byte != 0), Some(start));
+                assert_eq!(data.iter().rposition(|&byte| byte != 0), Some(start + len - 1));
+            }
+        }
+    }
+}

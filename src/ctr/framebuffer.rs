@@ -72,39 +72,17 @@ impl Framebuffer {
         }
     }
 
+    /// A color's bytes in this framebuffer's format; the 16-bit formats use the first two.
     #[inline(always)]
-    pub fn pixel(&mut self, row: usize, column: usize, color: Color) {
-        if row >= HEIGHT || column >= WIDTH {
-            return;
-        }
+    fn pixel_bytes(&self, color: Color) -> [u8; 3] {
+        let (r, g, b) = (color.r as u16, color.g as u16, color.b as u16);
+        let pixel = match self.format {
+            PixelFormat::Bgr888 => return [color.b, color.g, color.r],
+            PixelFormat::Rgb565 => ((r & 0x1f) << 11) | ((g & 0x3f) << 5) | (b & 0x1f),
+            PixelFormat::Bgr565 => ((r & 0x1f) << 11) | ((g & 0x1f) << 6) | (b & 0x3f),
+        };
 
-        unsafe {
-            let ptr = self.ptr(row, column);
-
-            match self.format {
-                PixelFormat::Bgr888 => {
-                    ptr.write(color.b);
-                    ptr.add(1).write(color.g);
-                    ptr.add(2).write(color.r);
-                }
-
-                PixelFormat::Rgb565 => {
-                    let pixel = ((color.r as u16 & 0x1f) << 11)
-                        | ((color.g as u16 & 0x3f) << 5)
-                        | (color.b as u16 & 0x1f);
-
-                    (ptr as *mut u16).write_unaligned(pixel);
-                }
-
-                PixelFormat::Bgr565 => {
-                    let pixel = ((color.r as u16 & 0x1f) << 11)
-                        | ((color.g as u16 & 0x1f) << 6)
-                        | (color.b as u16 & 0x3f);
-
-                    (ptr as *mut u16).write_unaligned(pixel);
-                }
-            }
-        }
+        [pixel as u8, (pixel >> 8) as u8, 0]
     }
 
     #[allow(dead_code)]
@@ -208,7 +186,8 @@ impl Framebuffer {
         }
     }
 
-    #[inline]
+    // Not inlined: inside `draw_to_screen` the block loop compiles to slower code.
+    #[inline(never)]
     pub fn darken(&mut self, row: usize, column: usize, height: usize, width: usize, level: u32) {
         if row >= HEIGHT || column >= WIDTH || height == 0 || width == 0 {
             return;
@@ -221,111 +200,41 @@ impl Framebuffer {
         let end_row = row.saturating_add(height).min(HEIGHT);
         let end_column = column.saturating_add(width).min(WIDTH);
 
-        match self.format {
-            PixelFormat::Bgr888 => {
-                self.darken_bgr888(row, column, end_row, end_column, level);
-            }
-
+        // Whole words are shifted at once, then masked to drop the bits that crossed into the next
+        // channel. The mask repeats every pixel (or byte), so it fits any word of the column.
+        let level = level.min(8);
+        let mask: u32 = match self.format {
+            PixelFormat::Bgr888 => (0xff >> level) * 0x0101_0101,
             PixelFormat::Rgb565 => {
-                self.darken_rgb565(row, column, end_row, end_column, level);
+                (((0x1f >> level) << 11) | ((0x3f >> level) << 5) | (0x1f >> level)) * 0x0001_0001
             }
-
             PixelFormat::Bgr565 => {
-                self.darken_bgr565(row, column, end_row, end_column, level);
+                (((0x1f >> level) << 11) | ((0x1f >> level) << 6) | (0x3f >> level)) * 0x0001_0001
             }
-        }
-    }
+        };
 
-    #[inline(always)]
-    fn darken_bgr888(&mut self, row: usize, column: usize, end_row: usize, end_column: usize, level: u32) {
-        if level >= 8 {
-            self.rect(
-                row,
-                column,
-                end_row - row,
-                end_column - column,
-                Color::rgb(0, 0, 0),
-            );
-            return;
-        }
+        for x in column..end_column {
+            // A column's pixels are contiguous, the last row at the lowest address.
+            let start = self.ptr(end_row - 1, x);
+            let pixels = unsafe { core::slice::from_raw_parts_mut(start, (end_row - row) * self.bpp) };
+            let (head, blocks, tail) = unsafe { pixels.align_to_mut::<[u32; 4]>() };
 
-        unsafe {
-            for x in column..end_column {
-                let mut ptr = self.ptr(row, x);
+            // Four words per step, so they are loaded and stored together.
+            for block in blocks {
+                // Fetch two cache lines ahead: most of the time goes into waiting for the game's pixels.
+                #[cfg(target_os = "horizon")]
+                unsafe {
+                    core::arch::asm!("pld [{}, #64]", in(reg) block.as_ptr(), options(nostack, preserves_flags))
+                };
 
-                for _ in row..end_row {
-                    ptr.write(ptr.read() >> level);
-                    ptr.add(1).write(ptr.add(1).read() >> level);
-                    ptr.add(2).write(ptr.add(2).read() >> level);
-
-                    ptr = ptr.sub(3);
-                }
+                *block = block.map(|word| (word >> level) & mask);
             }
-        }
-    }
 
-    #[inline(always)]
-    fn darken_rgb565(&mut self, row: usize, column: usize, end_row: usize, end_column: usize, level: u32) {
-        if level >= 6 {
-            self.rect(
-                row,
-                column,
-                end_row - row,
-                end_column - column,
-                Color::rgb(0, 0, 0),
-            );
-            return;
-        }
-
-        unsafe {
-            for x in column..end_column {
-                let mut ptr = self.ptr(row, x) as *mut u16;
-
-                for _ in row..end_row {
-                    let pixel = ptr.read_unaligned();
-
-                    let r = (pixel >> 11) & 0x1f;
-                    let g = (pixel >> 5) & 0x3f;
-                    let b = pixel & 0x1f;
-
-                    let pixel = ((r >> level) << 11) | ((g >> level) << 5) | (b >> level);
-
-                    ptr.write_unaligned(pixel);
-                    ptr = ptr.sub(1);
-                }
-            }
-        }
-    }
-
-    #[inline(always)]
-    fn darken_bgr565(&mut self, row: usize, column: usize, end_row: usize, end_column: usize, level: u32) {
-        if level >= 6 {
-            self.rect(
-                row,
-                column,
-                end_row - row,
-                end_column - column,
-                Color::rgb(0, 0, 0),
-            );
-            return;
-        }
-
-        unsafe {
-            for x in column..end_column {
-                let mut ptr = self.ptr(row, x) as *mut u16;
-
-                for _ in row..end_row {
-                    let pixel = ptr.read_unaligned();
-
-                    let r = (pixel >> 11) & 0x1f;
-                    let b = (pixel >> 6) & 0x1f;
-                    let g = pixel & 0x3f;
-
-                    let pixel = ((r >> level) << 11) | ((b >> level) << 6) | (g >> level);
-
-                    ptr.write_unaligned(pixel);
-                    ptr = ptr.sub(1);
-                }
+            for edge in head.chunks_mut(4).chain(tail.chunks_mut(4)) {
+                let mut word = [0; 4];
+                word[..edge.len()].copy_from_slice(edge);
+                let word = ((u32::from_le_bytes(word) >> level) & mask).to_le_bytes();
+                edge.copy_from_slice(&word[..edge.len()]);
             }
         }
     }
@@ -343,16 +252,26 @@ impl Framebuffer {
         let max_y = (HEIGHT - row).min(8);
         let max_x = (WIDTH - column).min(8);
 
-        for y in 0..max_y {
-            let bits = unsafe { *glyph.get_unchecked(y) };
-            let mut mask = 0x80u8;
+        let pixel = self.pixel_bytes(color);
 
-            for x in 0..max_x {
-                if bits & mask != 0 {
-                    self.pixel(row + y, column + x, color);
+        for y in 0..max_y {
+            // Leftmost pixel in the top bit, without those past the right edge.
+            let mut bits = unsafe { *glyph.get_unchecked(y) } as u32 & (0xff00 >> max_x);
+            let mut ptr = self.ptr(row + y, column);
+
+            while bits & 0xff != 0 {
+                if bits & 0x80 != 0 {
+                    unsafe {
+                        ptr.write(pixel[0]);
+                        ptr.add(1).write(pixel[1]);
+                        if self.bpp == BPP_BGR888 {
+                            ptr.add(2).write(pixel[2]);
+                        }
+                    }
                 }
 
-                mask >>= 1;
+                bits <<= 1;
+                ptr = ptr.wrapping_add(self.stride);
             }
         }
     }
@@ -462,6 +381,46 @@ mod test {
                 let (start, len) = fb.span(row, column, height, width).unwrap();
                 assert_eq!(data.iter().position(|&byte| byte != 0), Some(start));
                 assert_eq!(data.iter().rposition(|&byte| byte != 0), Some(start + len - 1));
+            }
+        }
+    }
+
+    mod darken {
+        use super::*;
+
+        #[test]
+        fn should_halve_each_channel_of_rect_only() {
+            for (format, bpp, channels) in [
+                (PixelFormat::Rgb565, BPP_565, [(11, 0x1f), (5, 0x3f), (0, 0x1f)]),
+                (PixelFormat::Bgr565, BPP_565, [(11, 0x1f), (6, 0x1f), (0, 0x3f)]),
+                (
+                    PixelFormat::Bgr888,
+                    BPP_BGR888,
+                    [(16, 0xff), (8, 0xff), (0, 0xff)],
+                ),
+            ] {
+                let stride = HEIGHT * bpp;
+                // Every start and end within a word.
+                for (row, height) in (5..9).flat_map(|row| (1..9).map(move |height| (row, height))) {
+                    let mut data: alloc::vec::Vec<u8> = (0..stride * 8).map(|i| (i % 251) as u8).collect();
+                    let mut expected = data.clone();
+                    for x in 3..6 {
+                        for y in row..row + height {
+                            let at = x * stride + bpp * (HEIGHT - y);
+                            let mut pixel = [0; 4];
+                            pixel[..bpp].copy_from_slice(&expected[at..at + bpp]);
+                            let pixel = u32::from_le_bytes(pixel);
+                            let dark = channels.iter().fold(0, |dark, (shift, max)| {
+                                dark | (((pixel >> shift) & max) >> 1) << shift
+                            });
+                            expected[at..at + bpp].copy_from_slice(&u32::to_le_bytes(dark)[..bpp]);
+                        }
+                    }
+
+                    let mut fb = unsafe { Framebuffer::new(data.as_mut_ptr(), stride, format) };
+                    fb.darken(row, 3, height, 3, 1);
+                    assert_eq!(data, expected, "{format:?} {row}+{height}");
+                }
             }
         }
     }
